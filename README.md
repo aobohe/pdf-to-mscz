@@ -2,7 +2,28 @@
 
 用《晨光》的四小节练习一次完整的转谱。你会让 AI 从 PDF 读出音符、休止和歌词，写成 MusicXML，再用 MuseScore Studio 校对，保存为能继续修改和播放的 `晨光.mscz`。
 
-**[下载练习包 lesson.zip](https://github.com/Abbbhe/pdf-to-mscz/raw/refs/heads/main/downloads/lesson.zip)**　·　[下载 4K 教程视频（3 分 43 秒）](https://github.com/Abbbhe/pdf-to-mscz/raw/refs/heads/main/downloads/tutorial-4k.mp4)　·　[下载中文字幕 SRT](https://github.com/Abbbhe/pdf-to-mscz/raw/refs/heads/main/downloads/tutorial.srt)
+**[下载练习包 lesson.zip](https://github.com/aobohe/pdf-to-mscz/raw/refs/heads/main/downloads/lesson.zip)**　·　[下载 4K 教程视频（3 分 43 秒）](https://github.com/aobohe/pdf-to-mscz/raw/refs/heads/main/downloads/tutorial-4k.mp4)　·　[下载中文字幕 SRT](https://github.com/aobohe/pdf-to-mscz/raw/refs/heads/main/downloads/tutorial.srt)
+
+## 作为 AI Agent Skill 安装与使用
+
+```bash
+npx skills add aobohe/pdf-to-mscz
+```
+
+支持 Claude Code、OpenAI Codex、Antigravity / Gemini CLI、Cursor 和 Orca。安装范围仅包含轻量的 [`skills/pdf-to-mscz/`](skills/pdf-to-mscz/SKILL.md) 技能目录，排除 `downloads/` 和 `images/`。
+
+- `SKILL.md` 提供从读谱到校验和导出的流程。
+- `references/` 收录转谱规则、MuseScore 排错说明和提示词。
+- `scripts/validate_musicxml.py` 校验 MusicXML 结构与时值。
+- `scripts/render_pdf_pages.py` 将 PDF 谱页渲染为图片。
+- `scripts/to_mscz.py` 将 MusicXML 转为 MuseScore 工程。
+- `assets/musicxml-template.musicxml` 提供 MusicXML 4.0 起稿模板。
+
+手动安装时，克隆仓库，将 `skills/pdf-to-mscz` 复制或软链接到 `~/.agents/skills/pdf-to-mscz`，也可放到所用 Agent 的技能目录中。
+
+安装后，在 Agent 对话中指定原谱，例如「用 `pdf-to-mscz` 读取 `晨光.pdf`，逐拍列出音高、时值、休止和歌词，等我确认后生成 MusicXML 并转换为 MSCZ」。
+
+Skill 与脚本采用 MIT 协议，教程图文、练习包与视频采用 CC-BY-4.0 协议。详见 [LICENSE](LICENSE)。
 
 ## 开始前要准备什么？　00:00
 
