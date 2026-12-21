@@ -1,0 +1,16 @@
+# macOS metadata
+.DS_Store
+._*
+
+# Python caches, build metadata, and virtual environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+.venv/
+venv/
+
+# Temporary test and render outputs
+tmp/
+.tmp/
+*.tmp
