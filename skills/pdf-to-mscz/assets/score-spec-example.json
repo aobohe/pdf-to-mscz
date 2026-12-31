@@ -1,0 +1,38 @@
+{
+  "title": "晨光",
+  "composer": "示例",
+  "divisions": 24,
+  "key": 0,
+  "time": [4, 4],
+  "lyric_font": "PingFang SC",
+  "parts": [
+    {"id": "P1", "name": "人声", "abbr": "Voc.", "clef": "G2"}
+  ],
+  "measures": [
+    {
+      "num": 1,
+      "tempo": 72,
+      "parts": {
+        "P1": [
+          {"p": "C4", "d": "q", "lyric": "晨"},
+          {"p": "D4", "d": "q", "lyric": "光"},
+          {"p": "E4", "d": "q", "lyric": "越"},
+          {"p": "G4", "d": "q", "lyric": "过"}
+        ]
+      }
+    },
+    {
+      "num": 2,
+      "barline_right": "light-heavy",
+      "parts": {
+        "P1": [
+          {"p": "A4", "d": "8", "lyric": "小"},
+          {"p": "G4", "d": "8", "lyric": "山"},
+          {"p": "E4", "d": "q", "lyric": "坡"},
+          "r:q",
+          {"p": "G4", "d": "q", "lyric": "照"}
+        ]
+      }
+    }
+  ]
+}

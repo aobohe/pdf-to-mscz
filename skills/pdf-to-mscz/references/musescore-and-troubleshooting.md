@@ -27,13 +27,17 @@ Linux 无显示器时可在本次命令前加 `QT_QPA_PLATFORM=offscreen`。若�
 
 ### 命令行转换
 
-选择尚不存在的工程名和新的图片目录。只需工程时省略 `--export-png` 及其参数。
+选择尚不存在的工程名和新的图片目录。只需工程时省略 `--export-png` 和 `--export-audio`。
 
 ```sh
-python3 scripts/to_mscz.py "曲目目录/曲名.musicxml" "曲目目录/曲名.mscz" --export-png "曲目目录/核对图"
+python3 scripts/to_mscz.py "曲目目录/曲名.musicxml" "曲目目录/曲名.mscz" \
+  --export-png "曲目目录/核对图" --png-dpi 200 \
+  --export-audio "曲目目录/曲名.mp3" --json
 ```
 
-- 记录命令结果。检查生成的 MSCZ 非空、压缩包可读且包含主谱，再核对导出页图。
+- `--png-dpi` 默认 `200`（传给 `mscore -r`）并自动铺白底，避免 MuseScore 4 默认 1200 DPI 透明 PNG 体积过大或超出视觉模型像素上限。需要透明背景时加 `--transparent-png`。
+- `--export-audio` 支持 `.mp3`、`.wav`、`.ogg`、`.flac`，使用本机 MuseScore 当前默认音色导出预览回放，并在本机有 `ffmpeg` 或 `afinfo` 时回读时长与电平。
+- 记录命令结果。检查生成的 MSCZ 非空、压缩包可读且包含主谱，再将导出页图与原谱逐系统核对。
 - 比较原谱与导出图的首尾、换行、休止、密集段、中文歌词和符号遮挡。允许重新分页，用小节定位。
 - 如果提示目标已存在，给工程和核对图目录另取新名。不要强制替换用户文件。
 - 转换失败时保留错误文本。先区分路径、权限、Qt 环境和谱面错误，再决定是否修谱。
@@ -68,6 +72,11 @@ python3 scripts/to_mscz.py "曲目目录/曲名.musicxml" "曲目目录/曲名.m
 | 和弦被拆开或旋律挤在同一拍，`orphan_chord` | 查看 `<chord/>` 前是否有同声线的基准音。核对原谱是和弦还是先后发音 | 首音正常推进，附加音才写 `<chord/>`。独立节奏另分声线，重新计算结束位置 |
 | 中文歌词出现方块、乱码或挤压 | 先看源文件 `lyric/text` 是否正确。原文正确时检查歌词样式的字体覆盖范围 | 在工程副本中选本机已有的中文字体，如苹方、微软雅黑或 Noto Sans CJK SC。重开并看导出图，保留原文字形 |
 | 跨小节延音未闭合或重复起音，`unclosed_tie`、`unmatched_tie`、`tie_notation` | 逐音核对起止处的音名、八度、变音、声线和谱表，特别检查跨页、跨谱表和不同结尾 | 同音延续配齐 `tie` 与 `notations/tied` 的起止。中间音先停再接，乐句连线用 `slur`。连听前后小节 |
+| 尾页多出重叠标题文字，或副标题盖住了主标题 | 检查是否写了无坐标的 `<credit>`，或同时写了 `<work-title>` 与 `<movement-title>` | 删除无 `default-x`/`default-y` 的 `<credit>`；只保留 `<work><work-title>` 与 `<identification><creator>`，MuseScore 4 会自动在首页居中排版标题与词曲署名 |
+| 歌词延长线一直拖到后面小节，`unclosed_lyric_extend` | 检查 `<lyric>` 中 `<extend type="start"/>` 是否缺少对应的 `<extend type="stop"/>`，或多行歌词（中文+拼音）只关闭了第 1 行 | 逐行配齐 `extend` 起止；单音短延音可直接省略 `extend="start"` |
+| 男高音或低音声部整体高/低八度，`clef_range` | 检查 `G2-8`（男高音低八度高音谱号）是否误按高音谱号记谱音高录入 | MusicXML 的 `<pitch>` 一律存**实际发音音高**：`G2-8` 记谱第三间 C 写 `C4`，下加一线写 `C3` |
+| 连线、渐强弱或八度线未闭合，`unclosed_slur`、`unclosed_wedge`、`unclosed_octave_shift` | 按校验器给出的 `part`、`measure`、`staff` 检查起止配对与编号 | 补齐对应 `stop` 标记，重跑 `validate_musicxml.py` 并复查渲染图 |
+| 各声部小节数或拍号不一致，`measure_count_mismatch`、`meter_mismatch` | 对照全曲骨架检查是否漏小节、多写小节或遗漏换拍 | 同步各声部小节数；合法的局部同时异拍号（如 4/4 配 12/8）核实共同落点后记录说明 |
 
 ## 修正循环
 

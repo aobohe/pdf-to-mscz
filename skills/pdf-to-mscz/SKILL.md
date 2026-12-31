@@ -2,17 +2,17 @@
 name: pdf-to-mscz
 description: >-
   把 PDF、扫描件或照片乐谱（含合唱、钢琴、独奏及混合编制）转写为经校验的 MusicXML 4.0 和可编辑的 MuseScore 工程（.mscz）。
-  适用于新曲录入、旧谱校订、分谱与总谱核对及修复 MuseScore 导入报错。
+  适用于新曲录入、旧谱校订、分谱与总谱核对、修复 MuseScore 导入报错及导出预览音频。
   Use when transcribing PDF/scanned/photo sheet music to MusicXML or MuseScore .mscz,
-  validating MusicXML rhythms/measures, converting .musicxml to .mscz, or fixing MuseScore MusicXML import errors.
+  validating MusicXML rhythms/measures, converting .musicxml to .mscz, exporting preview audio, or fixing MuseScore MusicXML import errors.
   不用于人声合成、音频混音或自动下载音色库（Not for vocal synthesis, audio mixing, or soundfont installation）。
 license: MIT
 compatibility: >-
-  Python 3.9+ (stdlib for MusicXML validation). Optional pymupdf, pypdfium2 or pdftoppm for PDF rendering.
-  Optional MuseScore Studio 4 CLI (mscore) for .mscz conversion (GUI fallback supported).
+  Python 3.9+ (stdlib for MusicXML building and validation). Optional pymupdf, pypdfium2, Pillow or pdftoppm for PDF rendering and system splitting.
+  Optional MuseScore Studio 4 CLI (mscore) for .mscz, PNG, and audio export (GUI fallback supported).
 metadata:
   author: aobohe
-  version: "1.0.0"
+  version: "1.1.0"
   repository: "https://github.com/aobohe/pdf-to-mscz"
   media-license: "CC-BY-4.0 (repo tutorial media only)"
 ---
@@ -43,10 +43,15 @@ metadata:
 多份底稿有冲突时，列出差异和对应位置。仅在影响结果且无法判定时请用户选择。
 用户刚保存过工程时从磁盘重读。不要凭文件名顺序判断新旧。
 
-### 第 2 步　建立全曲骨架
+### 第 2 步　建立全曲骨架（低分辨率速览）
 
-每页按完整谱行登记。一行包括同时演奏的所有谱表，称为一个谱表系统。
-先对齐各声部的小节线，再辨认单音。可按下表记录。
+先用低/中分辨率（约 `150 dpi`）渲染全曲整页，快速登记每个谱表系统，避免在建档阶段为整页付高像素开销。
+
+```text
+python3 scripts/render_pdf_pages.py <input.pdf> --out-dir <dir> --dpi 150 [--pages 1-14] [--trim-margins]
+```
+
+每页按完整谱行登记（一行同时演奏的所有谱表为一个谱表系统）。先对齐各声部小节线，再辨认单音。
 
 | 页与系统 | 印刷小节号与文件顺序 | 编制、谱表与声线 | 谱号、调号、拍号 | 速度与拍单位 | 隐藏谱表、反复与跳转 |
 | --- | --- | --- | --- | --- | --- |
@@ -54,22 +59,23 @@ metadata:
 
 - 依原谱确定编制。钢琴上下谱表属于同一乐器，合唱按实际分声部方式录入。
 - 对照前后系统识别暂时隐藏的谱表，记录休止区间和重新进入的拍位。
+- 标出平行乐段（如前奏/间奏/尾声、第一与第二段副歌）供后续交叉核对和声。
 - 另列演奏顺序，标明反复次数、不同结尾、D.C.、D.S. 和尾声。默认保留反复结构。
 
-### 第 3 步　切图并先读谱后写文件
+### 第 3 步　按系统切图与读谱确认
 
-能直接看清谱面就读原图。PDF 无法直接视觉读取时，用本地渲染器生成临时页图。
+精读音符阶段，按系统切图并以 `250–300 dpi` 输出（减少白边与整页视觉 token 消耗）：
 
 ```text
-python3 scripts/render_pdf_pages.py <input.pdf> --out-dir <dir> [--dpi 250] [--pages 1-4]
+python3 scripts/render_pdf_pages.py <input.pdf> --out-dir <dir> --dpi 250 [--pages 3-13] --split-systems [--json]
 ```
 
-- 先试一页，检查附点、加线、临时记号与歌词能否分辨。长谱按页选取范围。
-- 切图时保留整行所有声部、左端谱号与调号、上下文字及连线端点。
+- 切图须保留整行所有声部、左端谱号与调号、上下文字及连线端点；若扫描页距极紧未能自动切开，再按页手动裁切。
 - 仅提取到文字时明确说明，改看渲染图或请用户提供清晰整行图。禁止根据歌词猜谱。
-- 用户明确禁止写入任何文件时，仅读取现有可见材料，缺图就说明缺少的页与行。
+- 按曲目规模选择确认方式：
+  - **短谱（≤ 12 小节或单声部）**：逐拍列出音高与八度、时值、休止、歌词及疑点，**先让用户确认读谱结果，再写乐谱文件**。
+  - **长谱或多声部总谱（> 12 小节）**：无需在对话中展开上千行逐拍纯文本表。先核对第 2 步骨架与疑点（或先试跑 4–8 小节样段），随后按完整谱表系统分段写入紧凑结构化数据，并依靠第 6 步「MuseScore 渲染图 vs 原谱系统图」做逐小节视觉审计。
 
-逐拍列出音高和八度、时值、休止、歌词及疑点。休止单独占位，和弦列全音高。
 例如《晨光》第 2 小节可这样核对。
 
 | 拍位 | 音高或休止 | 时值 | 歌词 |
@@ -79,29 +85,25 @@ python3 scripts/render_pdf_pages.py <input.pdf> --out-dir <dir> [--dpi 250] [--p
 | 3 | 休止 | 四分休止符 | — |
 | 4 | G4 | 四分音符 | 照 |
 
-长谱每次核对一个完整系统，保留上行末尾的延音、歌词和变更记号供下一行衔接。
-看不清的地方写明页、系统、小节、声部、拍位及候选读法。
-
-**先让用户确认读谱结果，再写乐谱文件。** 只写已确认的范围，按用户的纠正更新记录。
-用户已经确认过的内容直接沿用。仅校验或转换已有文件无需重新读图。
-
-### 第 4 步　生成 MusicXML 4.0
+### 第 4 步　生成 MusicXML 4.0（推荐紧凑 JSON 编译）
 
 写入前复查底稿是否变化。若有新编辑，先重读并保留改动，核对受影响的小节。
-使用 UTF-8 纯文本和 `<score-partwise version="4.0">`，检查 `part-list` 与各 `part` 的编号对应。
 
-1. 先试写含典型节奏与歌词的片段，按第 5 步验证，再写其余已确认的谱行。
-2. 用分数算出实际时值，按分母选 `<divisions>`。已有 `duration` 时避免重复换算。
-3. 同时起音的和弦只有首音推进时间，其余音加 `<chord/>`。
-4. 分清 `voice` 与 `staff`。用 `<backup>` 回到另一声线的起点，用 `<forward>` 前移。
-5. 同音延音同时写播放用 `tie` 和谱面用 `tied`，乐句连线用 `slur`。
-6. 保留歌词字形、段号、标点、延长关系与起音对位。照录速度单位、反复和跳转。
-7. 合并各段后检查交界处的谱号、拍号、跨行连线、歌词和小节顺序。
+- **多声部或长谱优先使用紧凑 JSON 编译器**（比手写裸 XML 省 4–5 倍输出 token，且自动处理调号临时记号、`divisions`、`<chord/>`、`<backup>`、`tie`/`tied` 配对与每小节总时值检查）：
+
+```text
+python3 scripts/build_musicxml.py <score-spec.json> <曲目目录>/<曲名>.musicxml [--json]
+```
+
+- 写法示例见 [紧凑 JSON 示例](./assets/score-spec-example.json)。所有音高一律写**实际发音音高**（如两降号调里的降 B 写 `Bb4`，男高音 `G2-8` 记谱第三间 C 写 `C4`）。
+- 仅单声部短谱或手工微调现有 XML 时，也可基于 [MusicXML 4.0 模板](./assets/musicxml-template.musicxml) 直接编辑 UTF-8 `<score-partwise version="4.0">`。
+- **长谱分段并行策略**：按完整系统边界切分（如每段 15–25 小节），显式交接跨段状态（调号、拍号、钢琴谱号、跨小节延音/连线），合谱后检查交界小节并交叉比对平行乐段和声。
+- 首页标题优先写 `<work><work-title>` 与 `<identification><creator>`，避免无坐标 `<credit>` 或混用 `<movement-title>` 导致 MuseScore 4 标题错位或溢出尾页。
 
 新谱保存到 `<曲目目录>/<曲名>.musicxml`。修正版用 `<曲名>-fixed.musicxml`。
-同名文件已存在时递增后缀，如 `-fixed-2`。中间文件单独存放，不修改技能模板。
+同名文件已存在时递增后缀，如 `-fixed-2`。中间文件放入临时目录，不修改技能模板。
 
-### 第 5 步　自动化结构与时值校验
+### 第 5 步　自动化结构、时值与静态校验
 
 每次写入或修订后，从磁盘重读实际保存的文件，必须运行以下命令。
 
@@ -109,50 +111,47 @@ python3 scripts/render_pdf_pages.py <input.pdf> --out-dir <dir> [--dpi 250] [--p
 python3 scripts/validate_musicxml.py <score.musicxml> [--json]
 ```
 
-- 需要程序读取结果时加 `--json`。记录检查对象、错误数与警告，逐项解释未解决的警告。
-- 对照原谱检查缺拍或超拍的位置，先排除弱起、非完整尾小节及多声线错位。
+- 校验器覆盖 XML 安全与结构、`part-list` 对应、`divisions`、每声线小节时值与重叠、`tie`/`tied` 配对，以及未闭合连线（`slur`）、渐强弱（`wedge`）、八度线（`octave-shift`）、歌词延长线（`extend`）、谱号音域异常（`clef_range`）和跨声部小节/拍号/调号对齐。
+- 对照原谱检查缺拍或超拍的位置，先排除弱起、非完整尾小节及多声线错位；逐项核查全部警告。
 - 有错误时返回第 4 步另存修正版，复查相邻小节与相关声部，再跑全文件校验。
 - **校验成功且错误数为 0，才可进入第 6 步。** 脚本未运行或异常退出时如实报告。
-- 有对应版本的本地 XSD 时补做模式校验。分别记录脚本、模式、对图和试听结果。
 
-逐小节核对音高、休止位置和歌词。把上一拍唱长也能凑满整小节，时值总和无法排除这类错误。
+### 第 6 步　转换、视觉审计与可选音频导出
 
-### 第 6 步　转换与复核 .mscz
+需要可编辑工程时，选择尚不存在的输出路径。
 
-需要可编辑工程时，选择尚不存在的输出路径。按可用工具与用户偏好选择一种转换方式。
-
-**命令行转换**　已安装 MuseScore Studio 4 CLI 时运行以下命令。
+**命令行转换**　已安装 MuseScore Studio 4 CLI 时运行以下命令：
 
 ```text
-python3 scripts/to_mscz.py <input.musicxml> <output.mscz> [--export-png <dir>]
+python3 scripts/to_mscz.py <input.musicxml> <output.mscz> [--export-png <dir> --png-dpi 200] [--export-audio <out.mp3>] [--json]
 ```
 
-需要对照版面时加 `--export-png` 并指定新的图片目录。检查输出非空并核对页数。
+- `--export-png` 默认以 `200 dpi` 并自动铺白底导出（避免 MuseScore 默认 1200 DPI 透明巨图超出视觉模型像素上限）。
+- 需要试听预览时可附带 `--export-audio <曲目目录>/<曲名>.mp3`（支持 `.mp3`/`.wav`/`.ogg`/`.flac`），脚本在本地校验非空并尽可能回读时长与电平，不改变 MuseScore 音频设置。
 
-**手动转换**　缺少 CLI 或用户偏好手动复核时，在 MuseScore Studio 选「文件 → 打开」导入已校验的 MusicXML。
-对照原谱试听后用「文件 → 另存为」保存到本机，格式选 MuseScore 压缩乐谱（`.mscz`）。
+**独立视觉审计（长谱必备）**　将导出的渲染 PNG 与原谱系统切图逐小节对照，重点查稠密和弦、加线音、临时记号、钢琴左手谱号切换、`8va`、倚音、中文歌词及平行乐段一致性。检出差异后回到第 4 步修正、重跑第 5、6 步并复看对应页面。
 
-**复核**　两种方式都要复查保存的工程。获准操作界面时关闭并重开，点选音符，检查歌词和回放。
-若有差异，定位到原谱，另存 `-fixed` 新版并重复第 5、6 步，保留前稿。
+**手动转换**　缺少 CLI 或用户偏好手动复核时，在 MuseScore Studio 选「文件 → 打开」导入已校验的 MusicXML，试听后用「文件 → 另存为」保存为 `.mscz`。
 
-未安装 MuseScore 时先交付已验证的 MusicXML 和手动转换步骤，说明工程尚未生成。
-用户取消窗口操作时停止桌面操作，继续可做的后台检查。没有实际试听时列出待听小节。
+未安装 MuseScore 时先交付已验证的 MusicXML 和手动转换步骤，说明工程尚未生成。没有实际人工试听时列出待听小节。
 
 ## 按需加载参考资料
 
 | 当前需要 | 打开 |
 | --- | --- |
 | 来源选择、记谱、多声线、异拍号与验收 | [转谱规则](./references/transcription-rules.md) |
-| 查找 CLI、手动另存、处理导入错误 | [MuseScore 与排错](./references/musescore-and-troubleshooting.md) |
+| 查找 CLI、MuseScore 4 常见导入坑与排错 | [MuseScore 与排错](./references/musescore-and-troubleshooting.md) |
 | 逐步指导用户核对或描述修正 | [六条提示词](./references/prompt-templates.md) |
-| 从单声部一小节起稿 | [MusicXML 4.0 模板](./assets/musicxml-template.musicxml) |
-| PDF 转页图 | [render_pdf_pages.py](./scripts/render_pdf_pages.py) |
-| 结构与时值校验 | [validate_musicxml.py](./scripts/validate_musicxml.py) |
-| 转换工程及可选导图 | [to_mscz.py](./scripts/to_mscz.py) |
+| 紧凑 JSON 乐谱写法示例 | [紧凑 JSON 示例](./assets/score-spec-example.json) |
+| 从单声部一小节手写 XML 起稿 | [MusicXML 4.0 模板](./assets/musicxml-template.musicxml) |
+| PDF 渲染与按系统切图 | [render_pdf_pages.py](./scripts/render_pdf_pages.py) |
+| 紧凑 JSON 编译为 MusicXML 4.0 | [build_musicxml.py](./scripts/build_musicxml.py) |
+| 结构、时值与静态异常校验 | [validate_musicxml.py](./scripts/validate_musicxml.py) |
+| 转换 MSCZ、白底导图与音频导出 | [to_mscz.py](./scripts/to_mscz.py) |
 
 ## 交付清单
 
 - [ ] 列出采用的底稿、实际完成的范围、另存版本和改动位置。
-- [ ] 提供已保存文件的可打开链接与实际路径，区分 MusicXML、MSCZ 及分谱。
-- [ ] 说明结构和时值校验结果、对图范围及是否完成工程重开、点选和试听。
+- [ ] 提供已保存文件的可打开链接与实际路径（及所在文件夹链接），区分 MusicXML、MSCZ、分谱与可选音频。
+- [ ] 说明结构和静态校验结果、对图审计范围与修复项，以及是否完成工程重开或人工试听。
 - [ ] 列出仍待人工核对或听审的页码、小节、声部、拍位和原因。没有疑点时说明已查范围。

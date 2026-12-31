@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <score-partwise version="4.0">
+  <work>
+    <work-title>晨光</work-title>
+  </work>
+  <identification>
+    <creator type="composer">作曲名</creator>
+    <creator type="lyricist">作词名</creator>
+  </identification>
   <defaults>
     <lyric-font font-family="PingFang SC" font-size="12"/>
   </defaults>

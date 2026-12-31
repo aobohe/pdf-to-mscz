@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render selected one-based PDF pages as PNGs for local score review."""
+"""Render selected one-based PDF pages as PNGs (with optional margin trim and system split)."""
 
 import argparse
 from contextlib import contextmanager
@@ -120,6 +120,141 @@ def dimensions(path):
     return width, height
 
 
+def _require_pil():
+    try:
+        from PIL import Image
+        return Image
+    except ImportError as exc:
+        raise RuntimeError(
+            "Pillow is required for --trim-margins / --split-systems "
+            "(python3 -m pip install pillow)"
+        ) from exc
+
+
+def _ink_profiles(gray_image, threshold=165):
+    """Compute row/col ink presence without blurring thin vertical system barlines."""
+    from PIL import ImageFilter
+    w, h = gray_image.size
+    # MinFilter(3) dilates 1-2 px dark barlines before downsampling so system brackets stay intact.
+    darkened = gray_image.filter(ImageFilter.MinFilter(3))
+    sw = min(w, 600)
+    sh = max(1, int(round(h * (sw / w))))
+    small = darkened.resize((sw, sh))
+    data = small.tobytes()
+    x_margin = max(1, int(sw * 0.03))
+    row_counts = [0] * sh
+    col_counts = [0] * sw
+    for y in range(sh):
+        off = y * sw
+        rc = 0
+        for x in range(x_margin, sw - x_margin):
+            if data[off + x] < threshold:
+                rc += 1
+                col_counts[x] += 1
+        row_counts[y] = rc
+    return row_counts, col_counts, sw, sh
+
+
+def trim_margins_inplace(path, threshold=165, pad_frac=0.015):
+    Image = _require_pil()
+    with Image.open(path) as raw:
+        im = raw.convert("RGB")
+    w, h = im.size
+    row_counts, col_counts, sw, sh = _ink_profiles(im.convert("L"), threshold=threshold)
+    ys = [y for y, c in enumerate(row_counts) if c >= 2]
+    xs = [x for x, c in enumerate(col_counts) if c >= 2]
+    if not ys or not xs:
+        return w, h
+    sx, sy = w / sw, h / sh
+    pad_x = int(w * pad_frac)
+    pad_y = int(h * pad_frac)
+    left = max(0, int(xs[0] * sx) - pad_x)
+    right = min(w, int((xs[-1] + 1) * sx) + pad_x)
+    top = max(0, int(ys[0] * sy) - pad_y)
+    bottom = min(h, int((ys[-1] + 1) * sy) + pad_y)
+    if right > left and bottom > top:
+        im.crop((left, top, right, bottom)).save(path, format="PNG")
+        return right - left, bottom - top
+    return w, h
+
+
+def split_systems_from_page(page_path, stage_dir, page_num, threshold=165):
+    """Split a rendered score page into horizontal system crops using blank-gap detection."""
+    Image = _require_pil()
+    with Image.open(page_path) as raw:
+        im = raw.convert("RGB")
+    w, h = im.size
+    row_counts, col_counts, sw, sh = _ink_profiles(im.convert("L"), threshold=threshold)
+    sx, sy = w / sw, h / sh
+
+    xs = [x for x, c in enumerate(col_counts) if c >= 2]
+    pad_x = int(w * 0.02)
+    left = max(0, int(xs[0] * sx) - pad_x) if xs else 0
+    right = min(w, int((xs[-1] + 1) * sx) + pad_x) if xs else w
+
+    # A single dark pixel from the left connecting barline keeps multi-staff systems unified.
+    min_gap = max(3, int(sh * 0.008))
+    min_band = max(14, int(sh * 0.05))
+    y_top = int(sh * 0.035)
+    y_bot = int(sh * 0.965)
+    is_ink = [row_counts[y] >= 1 for y in range(sh)]
+
+    filled = list(is_ink)
+    gap_start = None
+    for y in range(y_top, y_bot):
+        if not filled[y] and gap_start is None:
+            gap_start = y
+        elif filled[y] and gap_start is not None:
+            if y - gap_start < min_gap:
+                for gy in range(gap_start, y):
+                    filled[gy] = True
+            gap_start = None
+
+    bands = []
+    b_start = None
+    for y in range(y_top, y_bot):
+        if filled[y] and b_start is None:
+            b_start = y
+        elif not filled[y] and b_start is not None:
+            if y - b_start >= min_band:
+                bands.append((b_start, y))
+            b_start = None
+    if b_start is not None and y_bot - b_start >= min_band:
+        bands.append((b_start, y_bot))
+
+    if not bands:
+        bands = [(0, sh)]
+
+    # Merge tiny header/title band (< 8% height) into the first music system if present.
+    if len(bands) > 1 and (bands[0][1] - bands[0][0]) < int(sh * 0.08):
+        bands[1] = (bands[0][0], bands[1][1])
+        bands.pop(0)
+
+    # Drop tiny footer/copyright band (< 7% height) at page bottom.
+    while len(bands) > 1 and (bands[-1][1] - bands[-1][0]) < int(sh * 0.07):
+        bands.pop()
+
+    pad_y = int(h * 0.015)
+    crops = []
+    for idx, (y0, y1) in enumerate(bands, 1):
+        cy0 = max(0, int(y0 * sy) - pad_y)
+        cy1 = min(h, int(y1 * sy) + pad_y)
+        name = f"page-{page_num:03d}-sys-{idx:02d}.png"
+        staged = stage_dir / name
+        im.crop((left, cy0, right, cy1)).save(staged, format="PNG")
+        cw, ch = dimensions(staged)
+        crops.append((idx, name, staged, cw, ch))
+    return crops
+
+
+def _publish(staged, dest, overwrite):
+    if overwrite:
+        staged.replace(dest)
+    else:
+        with staged.open("rb") as src, dest.open("xb") as out:
+            shutil.copyfileobj(src, out)
+
+
 def convert(args):
     if args.dpi <= 0:
         raise ValueError("DPI must be positive")
@@ -128,27 +263,40 @@ def convert(args):
     with tempfile.TemporaryDirectory(dir=args.out_dir) as directory:
         temp = Path(directory)
         with backend(source, args.dpi, temp) as (name, count, render):
-            targets = {n: args.out_dir / f"page-{n:03d}.png"
-                       for n in pages(args.pages, count)}
+            selected = list(pages(args.pages, count))
+            targets = {n: args.out_dir / f"page-{n:03d}.png" for n in selected}
             for path in targets.values():
                 if (path.exists() or path.is_symlink()) and not args.overwrite:
                     raise FileExistsError(f"{path} exists. Use --overwrite to replace")
                 if source == path.resolve():
                     raise ValueError("Refusing to overwrite the source")
             output = []
+            systems_out = []
+            staged_systems = []
             for number, path in targets.items():
                 staged = temp / path.name
                 render(number, staged)
-                width, height = dimensions(staged)
+                if args.split_systems:
+                    for s_idx, s_name, s_staged, sw, sh in split_systems_from_page(staged, temp, number):
+                        s_dest = args.out_dir / s_name
+                        if (s_dest.exists() or s_dest.is_symlink()) and not args.overwrite:
+                            raise FileExistsError(f"{s_dest} exists. Use --overwrite to replace")
+                        staged_systems.append((s_staged, s_dest))
+                        systems_out.append(dict(page=number, system=s_idx, path=str(s_dest),
+                                                width=sw, height=sh))
+                if args.trim_margins:
+                    width, height = trim_margins_inplace(staged)
+                else:
+                    width, height = dimensions(staged)
                 output.append(dict(page=number, path=str(path), width=width, height=height))
             for path in targets.values():
-                staged = temp / path.name
-                if args.overwrite:
-                    staged.replace(path)
-                else:
-                    with staged.open("rb") as src, path.open("xb") as dest:
-                        shutil.copyfileobj(src, dest)
-    return dict(ok=True, backend=name, dpi=args.dpi, pages=output)
+                _publish(temp / path.name, path, args.overwrite)
+            for s_staged, s_dest in staged_systems:
+                _publish(s_staged, s_dest, args.overwrite)
+    res = dict(ok=True, backend=name, dpi=args.dpi, pages=output)
+    if args.split_systems:
+        res["systems"] = systems_out
+    return res
 
 
 def main():
@@ -157,6 +305,10 @@ def main():
     parser.add_argument("--out-dir", required=True, type=Path)
     parser.add_argument("--dpi", type=int, default=250)
     parser.add_argument("--pages", help="Example: 1,3,5-7")
+    parser.add_argument("--trim-margins", action="store_true",
+                        help="Crop excess outer whitespace around rendered pages")
+    parser.add_argument("--split-systems", action="store_true",
+                        help="Also export per-system cropped PNGs (page-NNN-sys-MM.png)")
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
@@ -174,6 +326,8 @@ def main():
         print(f"{result['backend']} at {args.dpi} dpi")
         for page in result["pages"]:
             print("{path} ({width} x {height} px)".format(**page))
+        for item in result.get("systems", []):
+            print("  sys {system}: {path} ({width} x {height} px)".format(**item))
     return 0
 
 
