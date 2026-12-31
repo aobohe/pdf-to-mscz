@@ -2,6 +2,7 @@
 """Compile a compact JSON score specification into validated MusicXML 4.0."""
 
 import argparse
+from contextlib import contextmanager
 from fractions import Fraction
 import json
 from pathlib import Path
@@ -15,6 +16,7 @@ from xml.dom import minidom
 DEFAULT_DIVISIONS = 24
 
 DUR_QUARTER = {
+    "w.":  (Fraction(6, 1),    "whole",   1, None),
     "w":   (Fraction(4, 1),    "whole",   0, None),
     "h.":  (Fraction(3, 1),    "half",    1, None),
     "h":   (Fraction(2, 1),    "half",    0, None),
@@ -44,6 +46,38 @@ ALTER_TO_ACC = {
 }
 
 PITCH_RE = re.compile(r"^(~?)([A-G])(bb|##|b|#|n?)([0-9])(!?)(~?)$")
+
+
+def load_spec(path):
+    """Load any JSON document, rejecting repeated keys before they discard data."""
+    def unique(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError(f"{path}: duplicate JSON key {key!r}")
+            obj[key] = value
+        return obj
+
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
+
+
+@contextmanager
+def _at(where):
+    try:
+        yield
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError, ZeroDivisionError) as exc:
+        detail = f"missing or invalid key {exc}" if isinstance(exc, KeyError) else str(exc)
+        raise ValueError(f"{where}: {detail}") from exc
+
+
+def _fields(obj, allowed):
+    if not isinstance(obj, dict):
+        raise ValueError("Expected a JSON object")
+    extra = obj.keys() - set(allowed.split() if isinstance(allowed, str) else allowed)
+    if extra:
+        raise ValueError(f"Unknown field(s): {', '.join(sorted(map(str, extra)))}")
+    if isinstance(obj.get("tempo"), dict):
+        _fields(obj["tempo"], "unit dot bpm sound_tempo")
 
 
 def key_alters(fifths):
@@ -80,7 +114,15 @@ def normalize_event(item):
       'C4+E4+G4:h'      -> chord
     """
     if isinstance(item, dict):
-        return item
+        e = dict(item)
+        if e.get("p") == "r" and e.get("d") == "wr":
+            e["p"] = "wr"
+            e["d"] = "w"
+        elif e.get("p") == "wr" and "d" not in e:
+            e["d"] = "w"
+        elif isinstance(e.get("p"), str) and "+" in e["p"]:
+            e["p"] = [p.strip() for p in e["p"].split("+")]
+        return e
     if not isinstance(item, str):
         raise ValueError(f"Event must be dict or str, got {type(item).__name__}")
     text = item.strip()
@@ -218,21 +260,31 @@ def _add_direction(measure_el, ev_dict, staff_num=None, default_placement="above
 
 def _emit_voice(measure_el, raw_events, voice_num, staff_num, measure_ticks,
                 divisions, key_fifths, acc_state, open_lyric_lines,
-                part_id, m_num, multi_staff=False):
+                part_id, m_num, multi_staff=False, open_syllables=None):
     ticks = 0
     default_place = "below" if (multi_staff and staff_num == 1) else "above"
     key_map = key_alters(key_fifths)
 
-    for raw in raw_events:
-        e = normalize_event(raw)
-        if "clef" in e:
-            attrs = ET.SubElement(measure_el, "attributes")
-            _add_clef(attrs, e["clef"], number=staff_num if multi_staff else None)
-
-        _add_direction(measure_el, e, staff_num=staff_num if multi_staff else None,
-                       default_placement=default_place)
-
-        p = e["p"]
+    for index, raw in enumerate(raw_events, 1):
+        with _at(f"event {index}"):
+            e = normalize_event(raw)
+            _fields(e, "p d clef placement rehearsal tempo words dyn dyn_placement wedge "
+                    "octave_shift tuplet fermata tie grace slash stem slur arpeggiate staccato "
+                    "accent tenuto breath caesura lyric extend post_wedge post_octave_shift")
+            if not e["p"]:
+                raise ValueError("Empty pitch or chord")
+            if e.get("tie") not in (None, "stop", "start", "both"):
+                raise ValueError("Use tie start, stop or both")
+            if "clef" in e:
+                attrs = ET.SubElement(measure_el, "attributes")
+                _add_clef(attrs, e["clef"], number=staff_num if multi_staff else None)
+            _add_direction(measure_el, e, staff_num=staff_num if multi_staff else None,
+                           default_placement=default_place)
+            p = e["p"]
+            if p != "wr":
+                dur_ticks, note_type, dots, time_mod = duration_ticks(e["d"], divisions)
+            if p in ("r", "fwd", "wr") and ("lyric" in e or "extend" in e or "tie" in e):
+                raise ValueError("A rest or forward cannot carry lyric, extend or tie")
         if p == "wr":
             note = ET.SubElement(measure_el, "note")
             ET.SubElement(note, "rest", measure="yes")
@@ -242,8 +294,6 @@ def _emit_voice(measure_el, raw_events, voice_num, staff_num, measure_ticks,
                 ET.SubElement(note, "staff").text = str(staff_num)
             ticks += measure_ticks
             continue
-
-        dur_ticks, note_type, dots, time_mod = duration_ticks(e["d"], divisions)
 
         if p == "fwd":
             fwd = ET.SubElement(measure_el, "forward")
@@ -282,7 +332,8 @@ def _emit_voice(measure_el, raw_events, voice_num, staff_num, measure_ticks,
         is_grace = bool(e.get("grace"))
 
         for ci, tok in enumerate(pitches):
-            step, alter, octave, p_stop, p_start, force_acc = parse_pitch(tok)
+            with _at(f"event {index}"):
+                step, alter, octave, p_stop, p_start, force_acc = parse_pitch(tok)
             tie_stop = p_stop or ev_tie in ("stop", "both")
             tie_start = p_start or ev_tie in ("start", "both")
 
@@ -390,8 +441,23 @@ def _emit_voice(measure_el, raw_events, voice_num, staff_num, measure_ticks,
                             continue
                         active_nums.append(idx_l)
                         ly_el = ET.SubElement(note, "lyric", number=str(idx_l))
-                        ET.SubElement(ly_el, "syllabic").text = "single"
-                        ET.SubElement(ly_el, "text").text = str(txt_l)
+                        raw_txt = str(txt_l)
+                        skey = (staff_num, voice_num, idx_l)
+                        cont = open_syllables.get(skey, False) if open_syllables is not None else False
+                        starts_dash = len(raw_txt) > 1 and raw_txt.startswith("-")
+                        ends_dash = len(raw_txt) > 1 and raw_txt.endswith("-")
+                        clean_txt = raw_txt[1:] if starts_dash else raw_txt
+                        clean_txt = clean_txt[:-1] if ends_dash else clean_txt
+                        if cont or starts_dash:
+                            syllabic = "middle" if ends_dash else "end"
+                        elif ends_dash:
+                            syllabic = "begin"
+                        else:
+                            syllabic = "single"
+                        if open_syllables is not None:
+                            open_syllables[skey] = ends_dash
+                        ET.SubElement(ly_el, "syllabic").text = syllabic
+                        ET.SubElement(ly_el, "text").text = clean_txt
                         if ext:
                             ET.SubElement(ly_el, "extend", type=ext if isinstance(ext, str) else "start")
                     if ext is True or ext == "start":
@@ -435,8 +501,70 @@ def _add_barline(measure_el, location, style=None, repeat=None, ending=None):
         ET.SubElement(bl, "repeat", **r_attrs)
 
 
+def _check_layout(parts, measures):
+    ids = set()
+    for index, part in enumerate(parts, 1):
+        with _at(f"part {index}"):
+            _fields(part, "id name abbr group group_symbol midi_channel midi_program staves clef clefs")
+            pid = str(part["id"])
+            if not pid.strip() or pid in ids:
+                raise ValueError(f"Empty or duplicate part id {pid!r}")
+            ids.add(pid)
+            staves = int(part.get("staves", 1))
+            if staves < 1 or ("clefs" in part and len(part["clefs"]) != staves):
+                raise ValueError(f"{pid}: check staves and initial clefs")
+
+    keys = set("num parts break_before implicit partial key time barline_left repeat_left ending_start "
+               "rehearsal tempo barline_right repeat_right ending_stop".split())
+    for index, m in enumerate(measures, 1):
+        with _at(f"measure {index}"):
+            number = m["num"]
+        with _at(f"m.{number}"):
+            if "parts" in m:
+                _fields(m, keys)
+                _fields(m["parts"], ids)
+            else:
+                _fields(m, keys | ids)
+            for flag in ("partial", "implicit"):
+                if flag in m and not isinstance(m[flag], bool):
+                    raise ValueError(f"{flag} must be true or false")
+            for ending in ("ending_start", "ending_stop"):
+                if m.get(ending):
+                    _fields(m[ending], "number type text")
+            for pid in sorted(ids):
+                if m.get("parts", m).get(pid) is None:
+                    raise ValueError(f"{pid} missing. Use explicit rests only if shown by the source")
+
+
+def _voices(data, staves):
+    if staves == 1:
+        if isinstance(data, list):
+            return [(1, 1, data)]
+        keys = [k for k in data if re.fullmatch(r"v[1-9][0-9]*", k)]
+        _fields(data, keys + ["clef"])
+        items = [(int(k[1:]), 1, data[k]) for k in sorted(keys)]
+    else:
+        _fields(data, "rh rh2 lh lh2 voices rh_clef lh_clef clefs")
+        if "clefs" in data:
+            _fields(data["clefs"], {str(i) for i in range(1, staves + 1)})
+        items = [(v, s, data[k]) for k, v, s in (
+            ("rh", 1, 1), ("rh2", 2, 1), ("lh", 5, 2), ("lh2", 6, 2)
+        ) if k in data]
+        for item in data.get("voices", []):
+            _fields(item, "voice staff events")
+            items.append((int(item["voice"]), int(item["staff"]), item["events"]))
+    if {s for v, s, events in items} != set(range(1, staves + 1)):
+        raise ValueError(f"Expected all staves 1..{staves}, use explicit rests for silent staves")
+    voices = [v for v, s, events in items]
+    if min(voices) < 1 or len(set(voices)) != len(voices):
+        raise ValueError("Voice numbers must be positive and distinct within a part")
+    return items
+
+
 def build_musicxml(spec):
     """Build UTF-8 MusicXML 4.0 text from a score spec dictionary."""
+    _fields(spec, "divisions parts measures title composer lyricist arranger lyric_font "
+            "lyric_font_size rehearsal_parts key time")
     divisions = int(spec.get("divisions", DEFAULT_DIVISIONS))
     if divisions <= 0:
         raise ValueError("divisions must be a positive integer")
@@ -447,11 +575,13 @@ def build_musicxml(spec):
     if not measures:
         raise ValueError("Score spec requires at least one measure in 'measures'")
 
+    _check_layout(parts_spec, measures)
+    partial_lengths = {}
     root = ET.Element("score-partwise", version="4.0")
-    title = spec.get("title")
+    title = str(spec.get("title") or "").strip()
     if title:
         work = ET.SubElement(root, "work")
-        ET.SubElement(work, "work-title").text = str(title)
+        ET.SubElement(work, "work-title").text = title
 
     ident = ET.SubElement(root, "identification")
     if spec.get("composer"):
@@ -514,27 +644,34 @@ def build_musicxml(spec):
         cur_key = int(spec.get("key", 0))
         cur_time = tuple(spec.get("time", (4, 4)))
         open_lyric_lines = {}
+        open_syllables = {}
 
         for mi, m in enumerate(measures):
             m_num = str(m["num"])
             m_el = ET.SubElement(part_el, "measure", number=m_num)
-            if m.get("implicit"):
+            if "break_before" in m:
+                if m["break_before"] not in ("page", "system"):
+                    raise ValueError(f"m.{m_num}: break_before requires page or system")
+                ET.SubElement(m_el, "print", {"new-" + m["break_before"]: "yes"})
+            partial = bool(m.get("partial") or m.get("implicit") or m_num == "0")
+            if partial:
                 m_el.set("implicit", "yes")
 
-            p_map = m.get("parts") or m
-            pdata = p_map.get(pid)
-            if pdata is None and not multi_staff:
-                pdata = ["wr"]
-            if pdata is None and multi_staff:
-                pdata = {"rh": ["wr"], "lh": ["wr"]}
-
-            has_key = "key" in m
-            has_time = "time" in m
-            if has_key:
-                cur_key = int(m["key"])
-            if has_time:
-                cur_time = tuple(m["time"])
-            measure_ticks = int(Fraction(4 * cur_time[0], cur_time[1]) * divisions)
+            pdata = m.get("parts", m)[pid]
+            with _at(f"m.{m_num} {pid}"):
+                voice_items = _voices(pdata, staves)
+                has_key = "key" in m
+                has_time = "time" in m
+                if has_key:
+                    cur_key = int(m["key"])
+                if has_time:
+                    cur_time = tuple(m["time"])
+                if len(cur_time) != 2 or any(n <= 0 for n in cur_time):
+                    raise ValueError("Expected time [beats, beat-type]")
+                length = Fraction(4 * cur_time[0], cur_time[1]) * divisions
+                if length <= 0 or length.denominator != 1:
+                    raise ValueError("Meter requires a positive integral tick count. Check divisions")
+                measure_ticks = length.numerator
 
             clef_changes = {}
             if multi_staff and isinstance(pdata, dict):
@@ -580,44 +717,25 @@ def build_musicxml(spec):
                 _add_direction(m_el, {"tempo": m["tempo"]})
 
             acc_state = {}
-            partial = bool(m.get("partial") or m.get("implicit") or m_num == "0")
-
-            if not multi_staff:
-                if isinstance(pdata, dict):
-                    voice_items = [
-                        (int(k.lstrip("v")), 1, v)
-                        for k, v in sorted(pdata.items())
-                        if k.startswith("v")
-                    ]
-                else:
-                    voice_items = [(1, 1, pdata)]
-            else:
-                voice_items = []
-                if "rh" in pdata:
-                    voice_items.append((1, 1, pdata["rh"]))
-                if "rh2" in pdata:
-                    voice_items.append((2, 1, pdata["rh2"]))
-                if "lh" in pdata:
-                    voice_items.append((5, 2, pdata["lh"]))
-                if "lh2" in pdata:
-                    voice_items.append((6, 2, pdata["lh2"]))
-                if "voices" in pdata:
-                    for item in pdata["voices"]:
-                        voice_items.append((int(item["voice"]), int(item["staff"]), item["events"]))
-
             prev_ticks = 0
             for vi, (vnum, snum, evs) in enumerate(voice_items):
                 if vi > 0 and prev_ticks > 0:
                     bk = ET.SubElement(m_el, "backup")
                     ET.SubElement(bk, "duration").text = str(prev_ticks)
-                tks = _emit_voice(
-                    m_el, evs, vnum, snum, measure_ticks, divisions,
-                    cur_key, acc_state, open_lyric_lines, pid, m_num, multi_staff=multi_staff,
-                )
-                if tks > measure_ticks or (tks < measure_ticks and not partial):
-                    errors.append(
-                        f"m.{m_num} {pid} s{snum}.v{vnum}: got {tks} ticks, expected {measure_ticks}"
+                location = f"m.{m_num} {pid} s{snum}.v{vnum}"
+                with _at(location):
+                    if not isinstance(evs, list) or not evs:
+                        raise ValueError("Expected a nonempty list of events")
+                    tks = _emit_voice(
+                        m_el, evs, vnum, snum, measure_ticks, divisions,
+                        cur_key, acc_state, open_lyric_lines, pid, m_num,
+                        multi_staff=multi_staff, open_syllables=open_syllables,
                     )
+                expected = measure_ticks
+                if partial and 0 < tks <= measure_ticks:
+                    expected = partial_lengths.setdefault(mi, tks)
+                if tks != expected:
+                    errors.append(f"{location}: got {tks} ticks, expected {expected}")
                 prev_ticks = tks
 
             if any(k in m for k in ("barline_right", "repeat_right", "ending_stop")):
@@ -645,7 +763,7 @@ def convert(args):
         raise ValueError("Refusing to overwrite input JSON")
     if (target.exists() or target.is_symlink()) and not args.overwrite:
         raise FileExistsError(f"{target} exists. Use --overwrite to replace")
-    spec = json.loads(source.read_text(encoding="utf-8-sig"))
+    spec = load_spec(source)
     xml_text = build_musicxml(spec)
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as work:

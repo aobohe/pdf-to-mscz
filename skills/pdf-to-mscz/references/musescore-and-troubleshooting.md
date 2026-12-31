@@ -35,12 +35,13 @@ python3 scripts/to_mscz.py "曲目目录/曲名.musicxml" "曲目目录/曲名.m
   --export-audio "曲目目录/曲名.mp3" --json
 ```
 
-- `--png-dpi` 默认 `200`（传给 `mscore -r`）并自动铺白底，避免 MuseScore 4 默认 1200 DPI 透明 PNG 体积过大或超出视觉模型像素上限。需要透明背景时加 `--transparent-png`。
+- `--png-dpi` 默认 `200`（传给 `mscore -r`），有 Pillow 时自动铺白底，避免 MuseScore 4 默认 1200 DPI 透明 PNG 体积过大或超出视觉模型像素上限。需要透明背景时加 `--transparent-png`。
 - `--export-audio` 支持 `.mp3`、`.wav`、`.ogg`、`.flac`，使用本机 MuseScore 当前默认音色导出预览回放，并在本机有 `ffmpeg` 或 `afinfo` 时回读时长与电平。
 - 记录命令结果。检查生成的 MSCZ 非空、压缩包可读且包含主谱，再将导出页图与原谱逐系统核对。
 - 比较原谱与导出图的首尾、换行、休止、密集段、中文歌词和符号遮挡。允许重新分页，用小节定位。
 - 如果提示目标已存在，给工程和核对图目录另取新名。不要强制替换用户文件。
 - 转换失败时保留错误文本。先区分路径、权限、Qt 环境和谱面错误，再决定是否修谱。
+- 在受限沙箱（如 macOS Seatbelt / Codex `workspace-write`）中，MuseScore 4 CLI 启动时可能因系统剪贴板服务受阻报 `PasteBoard [-4960]` / `exit -6`。此时结构校验已通过的 `.musicxml` 仍可用：对 `workflow.py` 追加 `--xml-only` 完成校验与交付，再在桌面 MuseScore Studio 中按下方「手动打开和另存」生成 `.mscz`（或在非受限环境重跑）。
 
 ### 手动打开和另存
 

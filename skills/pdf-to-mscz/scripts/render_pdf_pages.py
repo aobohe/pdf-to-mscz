@@ -141,13 +141,12 @@ def _ink_profiles(gray_image, threshold=165):
     sh = max(1, int(round(h * (sw / w))))
     small = darkened.resize((sw, sh))
     data = small.tobytes()
-    x_margin = max(1, int(sw * 0.03))
     row_counts = [0] * sh
     col_counts = [0] * sw
     for y in range(sh):
         off = y * sw
         rc = 0
-        for x in range(x_margin, sw - x_margin):
+        for x in range(sw):
             if data[off + x] < threshold:
                 rc += 1
                 col_counts[x] += 1
@@ -178,70 +177,85 @@ def trim_margins_inplace(path, threshold=165, pad_frac=0.015):
     return w, h
 
 
-def split_systems_from_page(page_path, stage_dir, page_num, threshold=165):
-    """Split a rendered score page into horizontal system crops using blank-gap detection."""
+def _staff_cluster_cuts(gray_im, expected_systems=None):
+    """Split systems by clustering detected five-line staves; survives scan bleed-through."""
+    try:
+        import numpy as np
+        import staff_hints
+    except ImportError:
+        return None
+    arr = np.asarray(gray_im)
+    h = arr.shape[0]
+    staves = list(staff_hints.staff_lines(arr))
+    if len(staves) < 2:
+        return None
+    groups = staff_hints.cluster_systems(arr, staves)
+    if expected_systems is not None and len(groups) != expected_systems:
+        if expected_systems > 0 and len(staves) % expected_systems == 0:
+            per = len(staves) // expected_systems
+            groups = [staves[i * per:(i + 1) * per] for i in range(expected_systems)]
+        else:
+            return None
+    if len(groups) < 2:
+        return None
+    cuts = [0]
+    for prev_g, next_g in zip(groups, groups[1:]):
+        y_bot = round(prev_g[-1][0])
+        y_top = round(next_g[0][0] - 4 * next_g[0][1])
+        gap = y_top - y_bot
+        if gap < 6:
+            return None
+        lo = min(h - 1, max(0, y_bot + max(2, int(gap * 0.15))))
+        hi = min(h, max(lo + 1, y_top - max(2, int(gap * 0.15))))
+        # Cut through the lightest horizontal row between the two systems.
+        darkness = (arr[lo:hi, :] < 180).mean(axis=1)
+        best = lo + int(np.argmin(darkness))
+        cuts.append(best)
+    cuts.append(h)
+    return cuts
+
+
+def split_systems_from_page(page_path, stage_dir, page_num, threshold=165, expected_systems=None):
+    """Split a rendered score page into horizontal system crops."""
     Image = _require_pil()
     with Image.open(page_path) as raw:
         im = raw.convert("RGB")
     w, h = im.size
-    row_counts, col_counts, sw, sh = _ink_profiles(im.convert("L"), threshold=threshold)
-    sx, sy = w / sw, h / sh
+    gray = im.convert("L")
+    cuts = _staff_cluster_cuts(gray, expected_systems=expected_systems)
+    if cuts is None:
+        rows, _, sw, sh = _ink_profiles(gray, threshold=threshold)
 
-    xs = [x for x, c in enumerate(col_counts) if c >= 2]
-    pad_x = int(w * 0.02)
-    left = max(0, int(xs[0] * sx) - pad_x) if xs else 0
-    right = min(w, int((xs[-1] + 1) * sx) + pad_x) if xs else w
+        # Anchor cuts on staff-like bands, never on title or lyric height.
+        # Only split through blank space. When uncertain keep the entire page.
+        anchors = []
+        start = None
+        for y, ink in enumerate(rows + [0]):
+            if ink and start is None:
+                start = y
+            elif not ink and start is not None:
+                if sum(c >= 0.30 * sw for c in rows[start:y]) >= 5:
+                    anchors.append((start, y))
+                start = None
 
-    # A single dark pixel from the left connecting barline keeps multi-staff systems unified.
-    min_gap = max(3, int(sh * 0.008))
-    min_band = max(14, int(sh * 0.05))
-    y_top = int(sh * 0.035)
-    y_bot = int(sh * 0.965)
-    is_ink = [row_counts[y] >= 1 for y in range(sh)]
+        cuts = [0]
+        for (_, end), (start, _) in zip(anchors, anchors[1:]):
+            gap = best = midpoint = 0
+            for y in range(end, start):
+                gap = gap + 1 if not rows[y] else 0
+                if gap > best:
+                    best = gap
+                    midpoint = y + 1 - gap // 2
+            if best >= max(4, int(sh * 0.012)):
+                cuts.append(round(midpoint * h / sh))
+        cuts.append(h)
 
-    filled = list(is_ink)
-    gap_start = None
-    for y in range(y_top, y_bot):
-        if not filled[y] and gap_start is None:
-            gap_start = y
-        elif filled[y] and gap_start is not None:
-            if y - gap_start < min_gap:
-                for gy in range(gap_start, y):
-                    filled[gy] = True
-            gap_start = None
-
-    bands = []
-    b_start = None
-    for y in range(y_top, y_bot):
-        if filled[y] and b_start is None:
-            b_start = y
-        elif not filled[y] and b_start is not None:
-            if y - b_start >= min_band:
-                bands.append((b_start, y))
-            b_start = None
-    if b_start is not None and y_bot - b_start >= min_band:
-        bands.append((b_start, y_bot))
-
-    if not bands:
-        bands = [(0, sh)]
-
-    # Merge tiny header/title band (< 8% height) into the first music system if present.
-    if len(bands) > 1 and (bands[0][1] - bands[0][0]) < int(sh * 0.08):
-        bands[1] = (bands[0][0], bands[1][1])
-        bands.pop(0)
-
-    # Drop tiny footer/copyright band (< 7% height) at page bottom.
-    while len(bands) > 1 and (bands[-1][1] - bands[-1][0]) < int(sh * 0.07):
-        bands.pop()
-
-    pad_y = int(h * 0.015)
+    # Tile the full, untrimmed page so no marginalia or short staves disappear.
     crops = []
-    for idx, (y0, y1) in enumerate(bands, 1):
-        cy0 = max(0, int(y0 * sy) - pad_y)
-        cy1 = min(h, int(y1 * sy) + pad_y)
+    for idx, (cy0, cy1) in enumerate(zip(cuts, cuts[1:]), 1):
         name = f"page-{page_num:03d}-sys-{idx:02d}.png"
         staged = stage_dir / name
-        im.crop((left, cy0, right, cy1)).save(staged, format="PNG")
+        im.crop((0, cy0, w, cy1)).save(staged, format="PNG")
         cw, ch = dimensions(staged)
         crops.append((idx, name, staged, cw, ch))
     return crops
@@ -277,13 +291,17 @@ def convert(args):
                 staged = temp / path.name
                 render(number, staged)
                 if args.split_systems:
-                    for s_idx, s_name, s_staged, sw, sh in split_systems_from_page(staged, temp, number):
+                    top = 0
+                    exp = getattr(args, "expected_systems", None)
+                    for s_idx, s_name, s_staged, sw, sh in split_systems_from_page(
+                            staged, temp, number, expected_systems=exp):
                         s_dest = args.out_dir / s_name
                         if (s_dest.exists() or s_dest.is_symlink()) and not args.overwrite:
                             raise FileExistsError(f"{s_dest} exists. Use --overwrite to replace")
                         staged_systems.append((s_staged, s_dest))
                         systems_out.append(dict(page=number, system=s_idx, path=str(s_dest),
-                                                width=sw, height=sh))
+                                                width=sw, height=sh, top=top, bottom=top + sh))
+                        top += sh
                 if args.trim_margins:
                     width, height = trim_margins_inplace(staged)
                 else:

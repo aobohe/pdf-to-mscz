@@ -8,18 +8,26 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 
 AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".flac"}
 
 
 def find_mscore(explicit):
+    configured = explicit if explicit is not None else os.environ.get("MSCORE_BIN")
+    if configured is not None:
+        binary = shutil.which(os.path.expanduser(configured))
+        if not binary:
+            raise FileNotFoundError(f"Invalid --mscore or MSCORE_BIN: {configured}")
+        return binary
     candidates = [
-        explicit, os.environ.get("MSCORE_BIN"), "mscore4", "mscore", "musescore4",
+        "mscore4", "mscore", "musescore4",
         "musescore", "mscore4portable",
         "/Applications/MuseScore 4.app/Contents/MacOS/mscore",
         "~/Applications/MuseScore 4.app/Contents/MacOS/mscore",
@@ -55,42 +63,77 @@ def verify(path):
             raise ValueError(f"Damaged ZIP member: {damaged}")
         if "META-INF/container.xml" not in archive.namelist():
             raise ValueError("Missing META-INF/container.xml")
-        scores = [name for name in archive.namelist() if name.lower().endswith(".mscx")]
+        container = ET.fromstring(archive.read("META-INF/container.xml"))
+        if container.tag.split("}")[-1] != "container":
+            raise ValueError("Invalid MSCZ container")
+        roots = [item.get("full-path", "") for item in container.findall("{*}rootfiles/{*}rootfile")]
+        scores = [name for name in roots if name.lower().endswith(".mscx")]
         if not scores:
             raise ValueError("Missing .mscx score in archive")
         for name in scores:
-            ET.fromstring(archive.read(name))
+            if archive.namelist().count(name) != 1:
+                raise ValueError(f"Missing or duplicate MSCX: {name}")
+            root = ET.fromstring(archive.read(name))
+            if root.tag != "museScore" or root.find("./Score/Staff/Measure") is None:
+                raise ValueError(f"Invalid or empty MuseScore score: {name}")
     return scores
 
 
-def flatten_white_bg(path):
-    """Composite a transparent RGBA PNG onto an opaque white RGB background if Pillow is available."""
+def check_png(path, flatten):
+    """Decode when possible. Otherwise check PNG structure and chunk integrity."""
     try:
         from PIL import Image
     except ImportError:
-        return
-    Image.MAX_IMAGE_PIXELS = None
-    with Image.open(path) as im:
-        if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+        with path.open("rb") as stream:
+            if stream.read(8) != b"\x89PNG\r\n\x1a\n":
+                raise ValueError(f"Invalid PNG: {path.name}")
+            chunks = []
+            while True:
+                header = stream.read(8)
+                if len(header) != 8:
+                    raise ValueError(f"Truncated PNG: {path.name}")
+                size, kind = struct.unpack(">I4s", header)
+                if size > path.stat().st_size - stream.tell() - 4:
+                    raise ValueError(f"Truncated PNG chunk: {path.name}")
+                payload = stream.read(size)
+                if stream.read(4) != struct.pack(">I", zlib.crc32(payload, zlib.crc32(kind))):
+                    raise ValueError(f"Corrupt PNG: {path.name}")
+                if not chunks and (kind != b"IHDR" or size != 13 or not all(struct.unpack(">II", payload[:8]))):
+                    raise ValueError(f"Invalid PNG header: {path.name}")
+                chunks.append(kind)
+                if kind == b"IEND":
+                    if size or b"IDAT" not in chunks:
+                        raise ValueError(f"Invalid PNG data: {path.name}")
+                    return "chunks_only"
+    try:
+        image = Image.open(path, formats=["PNG"])
+    except Image.DecompressionBombError as exc:
+        raise ValueError("PNG too large for Pillow. Retry with --png-dpi 150") from exc
+    with image as im:
+        im.load()
+        if flatten and (im.mode in ("RGBA", "LA") or "transparency" in im.info):
             rgba = im.convert("RGBA")
             bg = Image.new("RGB", rgba.size, (255, 255, 255))
-            bg.paste(rgba, mask=rgba.split()[3])
+            bg.paste(rgba, mask=rgba.getchannel("A"))
             bg.save(path, format="PNG")
+            return check_png(path, False)
+    return "decoded"
 
 
 def probe_audio(path):
-    info = {"path": str(path), "bytes": path.stat().st_size}
+    info = {"path": str(path), "bytes": path.stat().st_size, "verification": "size_only"}
+    if info["bytes"] < 4:
+        raise ValueError("Truncated audio file")
     ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        alt = Path.home() / "Library/Application Support/bilibili/ffmpeg/ffmpeg"
-        if alt.is_file() and os.access(alt, os.X_OK):
-            ffmpeg = str(alt)
     if ffmpeg:
         try:
             proc = subprocess.run(
                 [ffmpeg, "-hide_banner", "-i", str(path), "-af", "volumedetect", "-f", "null", "-"],
                 capture_output=True, text=True, timeout=60,
             )
+            if proc.returncode:
+                raise ValueError(f"Audio decode failed: {proc.stderr[-400:]}")
+            info["verification"] = "decoded"
             stderr = proc.stderr or ""
             m_dur = re.search(r"Duration:\s*([0-9:.]+)", stderr)
             m_mean = re.search(r"mean_volume:\s*([-0-9.]+)\s*dB", stderr)
@@ -102,16 +145,19 @@ def probe_audio(path):
             if m_max:
                 info["max_volume_db"] = float(m_max.group(1))
             return info
-        except Exception:
+        except (OSError, subprocess.TimeoutExpired):
             pass
     afinfo = shutil.which("afinfo")
-    if afinfo:
+    if afinfo and path.suffix.lower() != ".ogg":
         try:
             proc = subprocess.run([afinfo, str(path)], capture_output=True, text=True, timeout=30)
+            if proc.returncode:
+                raise ValueError(f"Invalid audio metadata: {proc.stderr[-400:]}")
+            info["verification"] = "metadata"
             m_dur = re.search(r"estimated duration:\s*([0-9.]+)\s*sec", proc.stdout or "")
             if m_dur:
                 info["duration_seconds"] = float(m_dur.group(1))
-        except Exception:
+        except (OSError, subprocess.TimeoutExpired):
             pass
     return info
 
@@ -176,11 +222,7 @@ def convert(args):
             if not images:
                 raise ValueError("MuseScore did not export any PNG files")
             for image in images:
-                with image.open("rb") as file:
-                    if file.read(8) != b"\x89PNG\r\n\x1a\n":
-                        raise ValueError(f"Invalid PNG: {image.name}")
-                if not args.transparent_png:
-                    flatten_white_bg(image)
+                png_check = check_png(image, not args.transparent_png)
                 check_target(folder / image.name, source, args.force)
 
         staged_audio = None
@@ -191,16 +233,19 @@ def convert(args):
             export(binary, score, staged_audio)
             if not staged_audio.is_file() or not staged_audio.stat().st_size:
                 raise ValueError("MuseScore did not produce a non-empty audio file")
+            audio_info = probe_audio(staged_audio)
+            audio_info["path"] = str(audio_target)
 
         publish(score, target, args.force)
         for image in images:
             publish(image, args.export_png / image.name, args.force)
         if staged_audio is not None:
             publish(staged_audio, audio_target, args.force)
-            audio_info = probe_audio(audio_target)
 
     res = dict(ok=True, mscore=binary, output=str(target), mscx=scores,
                pngs=[str(args.export_png / image.name) for image in images])
+    if images:
+        res["png_verification"] = png_check
     if audio_info is not None:
         res["audio"] = audio_info
     return res

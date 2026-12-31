@@ -32,6 +32,53 @@ class TestBuildMusicXML(unittest.TestCase):
         self.assertIn("<work-title>晨光</work-title>", xml_text)
         self.assertNotIn("<movement-title>", xml_text)
 
+    def test_dotted_whole_dict_chords_wr_words_and_english_syllables(self):
+        spec = {
+            "key": -3, "time": [12, 8],
+            "parts": [
+                {"id": "V", "clef": "G2"},
+                {"id": "P", "staves": 2, "clefs": ["G2", "F4"]},
+            ],
+            "measures": [
+                {"num": 1, "parts": {
+                    "V": [{"p": "wr", "words": "Andante"}],
+                    "P": {
+                        "rh": [{"p": "Eb4+G4", "d": "w.", "dyn": "mp"}],
+                        "lh": ["Eb2+Eb3:w."],
+                    },
+                }},
+                {"num": 2, "parts": {
+                    "V": [
+                        {"p": "G4", "d": "h.", "lyric": "Christ-"},
+                        {"p": "Ab4", "d": "q.", "lyric": "mas"},
+                        {"p": "Bb4", "d": "q.", "lyric": "won-"},
+                    ],
+                    "P": {
+                        "rh": [{"p": "r", "d": "wr", "words": "tacet"}],
+                        "lh": ["Eb2+Eb3:w."],
+                    },
+                }},
+                {"num": 3, "parts": {
+                    "V": [
+                        {"p": "C5", "d": "h.", "lyric": "der-"},
+                        {"p": "Bb4", "d": "h.", "lyric": "ful"},
+                    ],
+                    "P": {"rh": ["wr"], "lh": ["wr"]},
+                }},
+            ],
+        }
+        xml_text = bm.build_musicxml(spec)
+        check = vm.Validator()
+        check.validate(xml_text)
+        self.assertEqual(check.errors, [])
+        self.assertEqual(check.warnings, [])
+        root = ET.fromstring(xml_text)
+        sylls = [(l.findtext("syllabic"), l.findtext("text")) for l in root.findall(".//lyric")]
+        self.assertEqual(sylls, [
+            ("begin", "Christ"), ("end", "mas"),
+            ("begin", "won"), ("middle", "der"), ("end", "ful"),
+        ])
+
     def test_satb_piano_features_ties_accidentals_grace_tuplets_lyrics(self):
         spec = {
             "title": "測試曲",
@@ -100,6 +147,7 @@ class TestBuildMusicXML(unittest.TestCase):
         check.validate(xml_text)
         self.assertEqual(check.errors, [])
         self.assertEqual(check.warnings, [])
+
         root = ET.fromstring(xml_text)
         # Dotted quarter = 60 -> sound tempo = 90
         sound = root.find(".//sound")
@@ -216,6 +264,35 @@ class TestValidateMusicXML(unittest.TestCase):
         self.assertIn("clef_range", warn_codes)
         self.assertIn("meter_mismatch", warn_codes)
         self.assertIn("key_mismatch", warn_codes)
+
+    def test_warns_on_same_pitch_slur_but_not_tie_or_different_pitch(self):
+        spec = {
+            "key": 0, "time": [4, 4],
+            "parts": [{"id": "P1", "clef": "G2"}],
+            "measures": [
+                {"num": 1, "parts": {"P1": [
+                    {"p": "G4", "d": "h"},
+                    {"p": "G4", "d": "h", "slur": "start"},
+                ]}},
+                {"num": 2, "parts": {"P1": [
+                    {"p": "G4", "d": "h", "slur": "stop"},
+                    {"p": "A4", "d": "h", "slur": "start"},
+                ]}},
+                {"num": 3, "parts": {"P1": [
+                    {"p": "B4", "d": "h", "slur": "stop"},
+                    {"p": "C5~", "d": "h"},
+                ]}},
+                {"num": 4, "parts": {"P1": [
+                    {"p": "~C5", "d": "h"},
+                    "r:h",
+                ]}},
+            ],
+        }
+        check = self._validate(bm.build_musicxml(spec))
+        self.assertEqual(check.errors, [])
+        same_pitch = [w for w in check.warnings if w["code"] == "same_pitch_slur"]
+        self.assertEqual(len(same_pitch), 1)
+        self.assertEqual(same_pitch[0]["measure"], "2")
 
 
 class TestRenderAndMuseScoreCLI(unittest.TestCase):

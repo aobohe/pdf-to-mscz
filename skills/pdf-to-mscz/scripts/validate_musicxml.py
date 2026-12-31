@@ -135,6 +135,7 @@ class Validator:
         self.staves = 1
         self.ties = {}
         self.slurs = {}
+        self.slur_notes = {}
         self.wedges = {}
         self.octave_shifts = {}
         self.lyric_extends = {}
@@ -150,8 +151,8 @@ class Validator:
             self.issue("empty_part", "Part contains no measures")
         for i, bar in enumerate(bars, 1):
             self.bar = bar.get("number", str(i))
-            self.measure(bar, final=i == len(bars))
-            timeline.append((self.bar, self.key_fifths, self.expected))
+            actual = self.measure(bar, final=i == len(bars))
+            timeline.append((self.bar, self.key_fifths, self.expected, actual))
 
         self.voice = None
         for (staff, self.voice, pitch), self.bar in self.ties.items():
@@ -190,14 +191,19 @@ class Validator:
                 )
             limit = min(len(ref["timeline"]), len(other["timeline"]))
             for idx in range(limit):
-                r_bar, r_key, r_meter = ref["timeline"][idx]
-                o_bar, o_key, o_meter = other["timeline"][idx]
+                r_bar, r_key, r_meter, r_end = ref["timeline"][idx]
+                o_bar, o_key, o_meter, o_end = other["timeline"][idx]
                 self.bar = o_bar
                 if r_meter is not None and o_meter is not None and r_meter != o_meter:
                     self.issue(
                         "meter_mismatch",
                         f"Measure length {o_meter} quarters differs from {ref['part']} ({r_meter})",
                         warning=True,
+                    )
+                elif r_end is not None and o_end is not None and r_end != o_end:
+                    self.issue(
+                        "measure_end_mismatch",
+                        f"Actual end {o_end} quarters differs from {ref['part']} m.{r_bar} ({r_end})",
                     )
                 if (not ref["transposing"] and not other["transposing"]
                         and r_key is not None and o_key is not None and r_key != o_key):
@@ -328,6 +334,13 @@ class Validator:
             else:
                 self.ties[key] = self.bar
 
+        is_chord = note.find("chord") is not None
+        is_grace = note.find("grace") is not None
+        if not is_chord and not is_grace:
+            for skey, info in list(self.slur_notes.items()):
+                if skey[0] == staff and info[0] == self.voice:
+                    self.slur_notes[skey] = (info[0], info[1], info[2], info[3] + 1)
+
         for slur in note.findall("notations/slur"):
             stype = (slur.get("type") or "").strip()
             snum = (slur.get("number") or "1").strip()
@@ -337,10 +350,24 @@ class Validator:
                     self.issue("duplicate_slur", f"Slur {snum} already open on staff {staff}",
                                warning=True)
                 self.slurs[skey] = self.bar
+                if pitch is not None and len(pitch) == 3 and not is_chord and not is_grace:
+                    self.slur_notes[skey] = (self.voice, self.bar, pitch, 0)
             elif stype == "stop":
                 if self.slurs.pop(skey, None) is None:
                     self.issue("unmatched_slur", f"Slur {snum} stop without start on staff {staff}",
                                warning=True)
+                start_info = self.slur_notes.pop(skey, None)
+                if (start_info and pitch is not None and len(pitch) == 3
+                        and not is_chord and not is_grace and "stop" not in playback
+                        and start_info[0] == self.voice and start_info[3] == 1
+                        and start_info[2] == pitch):
+                    self.issue(
+                        "same_pitch_slur",
+                        f"Slur {snum} spans two consecutive identical pitches "
+                        f"({pitch[0]}{pitch[1]}) from m.{start_info[1]} to m.{self.bar}; "
+                        f"verify if this should be a tie (~)",
+                        warning=True,
+                    )
 
         for lyric in note.findall("lyric"):
             lnum = (lyric.get("number") or "1").strip()
@@ -436,6 +463,7 @@ class Validator:
                 self.issue("overfilled", message)
             elif total < self.expected:
                 self.issue("underfilled", message, warning=partial)
+        return max(ends.values(), default=None)
 
     def report(self, path, as_json):
         counts = dict(parts=self.parts, measures=self.measures,

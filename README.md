@@ -12,18 +12,75 @@ npx skills add aobohe/pdf-to-mscz
 
 支持 Claude Code、OpenAI Codex、Antigravity / Gemini CLI、Cursor 和 Orca。安装范围仅包含轻量的 [`skills/pdf-to-mscz/`](skills/pdf-to-mscz/SKILL.md) 技能目录，排除 `downloads/` 和 `images/`。
 
-- `SKILL.md` 提供从读谱到校验和导出的流程。
-- `references/` 收录转谱规则、MuseScore 排错说明和提示词。
-- `scripts/validate_musicxml.py` 校验 MusicXML 结构与时值。
-- `scripts/render_pdf_pages.py` 将 PDF 谱页渲染为图片。
-- `scripts/to_mscz.py` 将 MusicXML 转为 MuseScore 工程。
-- `assets/musicxml-template.musicxml` 提供 MusicXML 4.0 起稿模板。
+- `SKILL.md` 提供面向中低推理强度模型精简后的主流程入口（`plan → transcribe → fix → review → ready`）。
+- `scripts/workflow.py` 统一状态机入口，负责断点续跑、跨页调拍号/谱号/延音交接、宽行左右半幅放大图（`zoom_crops`）与 `review` 逐行上下拼接对照图（`compare_strips`）。
+- `scripts/build_musicxml.py` 将紧凑 JSON 编译为 MusicXML 4.0（支持附点全音符 `w.`、字典和弦、全休止挂文字、英文连字符自动分音节，拒绝缺声部/拼错字段）。
+- `scripts/render_pdf_pages.py` 将 PDF 谱页渲染为图片，并基于五线谱与左侧连线聚类自动分系统切图（兼容扫描背透噪点与隐藏空谱表）。
+- `scripts/staff_hints.py` 可选本地符头提示与调号预填（需 Pillow 与 NumPy），辅助定位音高与复核差异。
+- `scripts/validate_musicxml.py` 校验 MusicXML 结构、小节时值、声部一致性与同音连续圆滑线预警（`same_pitch_slur`）。
+- `scripts/to_mscz.py` 通过 MuseScore Studio 4 CLI 转换为 `.mscz` 并校验包体、谱表与小节数，支持 PNG 与预览音频导出。
+- `references/` 收录紧凑格式说明（`compact.md`）、符头核对说明（`heads.md`）、分步入口（`manual.md`）、转谱规则、MuseScore 排错说明和提示词。
+- `assets/` 提供 MusicXML 4.0 起稿模板与紧凑 JSON 四小节示例。
 
-手动安装时，克隆仓库，将 `skills/pdf-to-mscz` 复制或软链接到 `~/.agents/skills/pdf-to-mscz`，也可放到所用 Agent 的技能目录中。
+手动安装时，克隆仓库或从 [GitHub Releases](https://github.com/aobohe/pdf-to-mscz/releases) 下载对应版本的 `pdf-to-mscz-v*.zip`，将 `pdf-to-mscz` 放入 `~/.agents/skills/pdf-to-mscz` 或所用 Agent 的技能目录中。
 
-安装后，在 Agent 对话中指定原谱，例如「用 `pdf-to-mscz` 读取 `晨光.pdf`，逐拍列出音高、时值、休止和歌词，等我确认后生成 MusicXML 并转换为 MSCZ」。
+安装后，在 Agent 对话中指定原谱，例如「读取 `pdf-to-mscz/SKILL.md`，按 `workflow.py` 流程把 `晨光.pdf` 完整转为可编辑的 `.mscz`，逐页对图核对并列出校验结果与疑点」。
 
 Skill 与脚本采用 MIT 协议，教程图文、练习包与视频采用 CC-BY-4.0 协议。详见 [LICENSE](LICENSE)。
+
+### 版本更新记录
+
+#### [v1.2.0](https://github.com/aobohe/pdf-to-mscz/releases/tag/v1.2.0) — 面向中低强度模型的全流程状态机与真实谱面加固
+
+- **统一状态机与精简入口**：新增 `scripts/workflow.py`，将流程调度、断点续跑、跨页状态交接（调号、拍号、谱号、未闭合延音/连线）和逐页审核令牌收口到脚本；`SKILL.md` 由约 10.7 KB 精简至 4.5 KB，短谱默认连续执行至完成。
+- **堵住静默丢音漏洞**：`build_musicxml.py` 严格拒绝漏声部、拼错声部 ID、缺谱表、未知字段与重复 JSON 键；导出 `.mscz` 后回读 `.mscx` 核对实际谱表数与每表小节数；`validate_musicxml.py` 新增同音连续圆滑线预警（`same_pitch_slur`），拦截将跨小节延音误录为圆滑线的问题。
+- **真实扫描件切图与多粒度视觉辅助**：`render_pdf_pages.py` 改用五线谱与左侧连线聚类分行，解决扫描背透噪点误合并谱行问题，并兼容隐藏空谱表；宽谱行自动生成带 8% 重叠的左右半幅放大图（`zoom_crops`）；`review` 阶段自动生成「原谱在上、导图在下」的逐行上下拼接对照图（`compare_strips`）。
+- **可选本地符头与调号提示**：新增 `scripts/staff_hints.py`，在存在 Pillow 与 NumPy 时自动按当前调号预填调内升降，过滤 `/8` 复合拍号数字圆环误报，跳过全休止小节误报，并在无提示行给出显式精核警示。
+- **真实乐谱紧凑语法补齐**：新增附点全音符 `w.`（12/8 拍标配）、字典和弦字符串 `"p": "D5+D6"`、全休止挂文字 `{"p":"wr","words":"Andante"}`、英文连字符自动分音节（`begin`/`middle`/`end`），并补全 `references/compact.md` 已支持记谱字段。
+- **跨模型与沙箱兼容**：优化 `transcribe` 指引避免保守模型（如 GPT-6 Luna 中高档）在复杂谱面空骨架早退；识别受限沙箱下 macOS MuseScore CLI `PasteBoard exit -6` 错误并自动指引改用 `--xml-only` 交付经校验的 MusicXML。
+- **自动化测试扩展**：单元测试由 8 项扩展至 **41 项**（`python3 -m unittest discover -s tests -v`）。
+
+#### [v1.0.1](https://github.com/aobohe/pdf-to-mscz/releases/tag/v1.0.1) — 紧凑 JSON 编译器、分系统切图与导出增强
+
+- 新增 `scripts/build_musicxml.py` 紧凑 JSON 编译器与 `assets/score-spec-example.json` 示例，降低模型直接手写冗长 MusicXML 的出错率。
+- `scripts/render_pdf_pages.py` 新增分系统切图支持；`scripts/to_mscz.py` 新增自定义 PNG DPI 导出与预览音频导出。
+- 扩展 `scripts/validate_musicxml.py` 跨声部、音域及未闭合记号检查，并新增首批 8 项单元测试。
+
+#### [v1.0.0](https://github.com/aobohe/pdf-to-mscz/releases/tag/v1.0.0) — Agent Skill 初版
+
+- 首次将 PDF 转 MSCZ 指南打包为可复用 Agent Skill（`skills/pdf-to-mscz/`）。
+- 提供 `SKILL.md`、PDF 渲染脚本、MusicXML 4.0 校验脚本、MuseScore CLI 转换脚本、起稿模板、转谱规则、排错表与提示词模板。
+
+### v1.2.0 测试结果
+
+测试环境：macOS、Python 3.10、MuseScore Studio 4.7.8 CLI。全部盲测均在隔离目录从零执行，完成后与独立参考工程自动逐事件比对，并解包 `.mscz` 独立回读 MIDI 音高（未做 GUI 点选或人工试听）。
+
+- **单元测试**：`python3 -m unittest discover -s tests -v` **41 项全部通过**（0 跳过）。
+
+#### 1. 规则与合成练习谱盲测（含扫描版与 6/8 复合拍号）
+
+| 测试样例 | 谱面特征 | 测试模型 | 流程阶段 | 事件匹配 | 歌词 / 延音 / 速度 |
+| --- | --- | --- | --- | --- | --- |
+| 《晨光》练习谱 | 1 页 4 小节单声部 | 基线模型 | `ready` | 13/13 (100%) | 全部一致 |
+| 两页合唱加钢琴 | 2 页 24 小节，SATB + 钢琴，跨页延音 | Gemini Helium (Low) / GPT-6 Luna (Low) | `ready` | **216/216 (100%)** | 跨页延音 2/2 一致 |
+| 扫描灰度练习谱 | 1 页 8 小节无文字层，G 大调 4/4→3/4，♩=84 | Gemini Helium (Low) | `ready` | **94/94 (100%)** | 23/23 · 2/2 · 准确 |
+| 同上 | 同上 | GPT-6 Luna (Low) | `ready` | **93/94 (98.9%)** | 22/23 · 0/2（v1.2.0 已新增同音圆滑线预警） |
+| 6/8 拍保留样例 | 1 页 8 小节，F 大调 1 降，♩.=60，跨行延音 | Gemini Helium (Low) | `ready` | **81/81 (100%)** | 23/23 · 2/2 · 准确 |
+| 全新未见 6/8 扫描谱 | 1 页 8 小节无文字层，降 E 大调 3 降 + 临时还原，♩.=66 | Gemini Helium (Low) | `ready` | **80/80 (100%)** | 23/23 · 2/2 · 准确 |
+
+#### 2. 真实复杂乐谱单页盲测（非 MuseScore 排版与真实背透扫描件）
+
+| 真实谱面（单页节选） | 模型与推理档位 | 最终阶段 | 编译报错 | 命中率（vs 已核对工程） | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| 中文混声四部加钢琴出版谱<br>（12/8 拍三降，6 谱表，6 小节） | Gemini Helium (Medium) | `ready` | **0 次** | **167/172 (97.1%) 精确命中** | S/T/钢琴右手 72 音/左手附点全音符 `w.` 12 音全 100% |
+| 同上 | Gemini Helium (High) | `ready` | **0 次** | 162/172 (94.2%) 音高命中 | 钢琴右手 72/72 全对 |
+| 同上 | GPT-6 Luna (Low / Medium / High) | `review` 草稿 | 0–3 次 | 64.5% / 46.5% / 54.1% | 沙箱内自动切 `--xml-only` 过校验（0 错 0 警），诚实保留待核草稿 |
+| 英文合唱加钢琴背透影印扫描件<br>（4/4 拍，隐藏空谱表，双声线，频繁换谱号，14 小节） | Gemini Helium (Low) | `ready` | **0 次** | **87/142 (61.3%)** | 较无切图/无对照图版本（43.0%）提升 +18.3%，人声 30%→85% |
+| 同上 | Gemini Helium (Medium) | `ready` | **0 次** | **110/142 (77.5%)** | 较无半幅放大图（45.8%）提升 +31.7%，英文连字符规范分音节 |
+| 同上 | Gemini Helium (High) | `ready` | 1 次 | **130/142 (91.5%)** | 钢琴左手 46/49，含琶音、渐强弱与圆滑线 |
+| 同上 | GPT-6 Luna (Medium) | `review` 草稿 | 1 次 | 24/142 (16.9%) | 自动切 `--xml-only` 过校验，因模糊扫描把握不足诚实停在草稿 |
+
+> **选型建议与边界**：`v1.2.0` 的流程与校验已同时兼容 Gemini Helium 与 GPT-6 Luna；规则短谱两者均可稳定跑通，面对多谱表真实出版谱或模糊背透扫描件时，推荐优先使用 **Gemini Helium（Medium / High）** 或更强视觉模型，并在生成 `.mscz` 后配合 MuseScore 人工听审复核。
 
 ## 开始前要准备什么？　00:00
 
